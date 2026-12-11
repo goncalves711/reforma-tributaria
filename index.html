@@ -403,6 +403,23 @@
     }
     .erro-box p { font-size: 14px; color: var(--vermelho); margin-bottom: 1rem; font-weight: 500; }
 
+    .aviso-erro {
+      background: var(--vermelho-bg);
+      border: 1px solid var(--vermelho-bd);
+      color: var(--vermelho);
+      font-size: 13px; font-weight: 600; line-height: 1.5;
+      padding: 12px 14px;
+      border-radius: 10px;
+      margin-bottom: 1.25rem;
+    }
+    .aviso-erro button {
+      display: block; width: 100%;
+      margin-top: 10px; padding: 11px;
+      background: var(--vermelho); color: #fff;
+      border-radius: 8px; font-size: 14px; font-weight: 700;
+    }
+    .aviso-erro button:disabled { opacity: 0.5; }
+
     @keyframes spin    { to { transform: rotate(360deg); } }
     @keyframes fadeUp  { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
   </style>
@@ -434,10 +451,75 @@
 
 <script type="module">
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-const supabase = createClient(
-  'https://duuavlthmjnmaxixrtwi.supabase.co',
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImR1dWF2bHRobWpubWF4aXhydHdpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgwODYzMjksImV4cCI6MjA5MzY2MjMyOX0.lNbuDtPcOiG2oYPL7C8U9gzGz3tPymPu3MlHUVVRd38'
-)
+const SUPA_URL = 'https://duuavlthmjnmaxixrtwi.supabase.co'
+const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImR1dWF2bHRobWpubWF4aXhydHdpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgwODYzMjksImV4cCI6MjA5MzY2MjMyOX0.lNbuDtPcOiG2oYPL7C8U9gzGz3tPymPu3MlHUVVRd38'
+const supabase = createClient(SUPA_URL, SUPA_KEY)
+
+// ── CONEXÃO E FILA DE ENVIOS PENDENTES ──────────────────────
+// Se o envio falhar, o diagnóstico fica guardado neste navegador
+// e é reenviado automaticamente quando a página for aberta de novo.
+const FILA_KEY = 'diag_pendentes'
+let online = true
+
+function lerFila() {
+  try { return JSON.parse(localStorage.getItem(FILA_KEY) || '[]') } catch(_) { return [] }
+}
+function gravarFila(fila) {
+  try { localStorage.setItem(FILA_KEY, JSON.stringify(fila)) } catch(_) {}
+}
+
+async function checarConexao() {
+  try {
+    const ctrl = new AbortController()
+    const t = setTimeout(() => ctrl.abort(), 8000)
+    const r = await fetch(`${SUPA_URL}/auth/v1/health`, { headers: { apikey: SUPA_KEY }, signal: ctrl.signal })
+    clearTimeout(t)
+    return r.ok
+  } catch(_) { return false }
+}
+
+async function salvarRegistro(registro, tentativas = 3) {
+  for (let i = 0; i < tentativas; i++) {
+    try {
+      const { error } = await supabase.from('diagnosticos').insert(registro)
+      if (!error) return true
+      console.error('Supabase:', error)
+    } catch (e) { console.error('Supabase:', e) }
+    if (i < tentativas - 1) await new Promise(r => setTimeout(r, 1500 * (i + 1)))
+  }
+  return false
+}
+
+async function reenviarPendentes() {
+  const fila = lerFila()
+  if (!fila.length) return
+  const restantes = []
+  for (const reg of fila) {
+    if (!(await salvarRegistro(reg, 1))) restantes.push(reg)
+  }
+  gravarFila(restantes)
+}
+
+function bloquearInicio() {
+  online = false
+  const aviso = document.getElementById('aviso-conexao')
+  if (aviso) aviso.style.display = 'block'
+  const btn = document.getElementById('btn-iniciar')
+  if (btn) btn.disabled = true
+}
+
+window.tentarConexao = async (btn) => {
+  btn.disabled = true
+  btn.textContent = 'Verificando…'
+  if (await checarConexao()) {
+    online = true
+    renderDados()
+    reenviarPendentes()
+  } else {
+    btn.disabled = false
+    btn.textContent = 'Tentar novamente'
+  }
+}
 
 // ── PERGUNTAS ───────────────────────────────────────────────
 const STEPS = [
@@ -572,6 +654,11 @@ function renderDados() {
   document.getElementById('step-label').textContent = 'Identificação'
   document.getElementById('step-count').textContent = ''
   document.getElementById('form-area').innerHTML = `
+    <div class="aviso-erro" id="aviso-conexao" style="display:${online ? 'none' : 'block'}">
+      O sistema está fora do ar no momento e o seu diagnóstico não seria salvo.
+      Aguarde alguns minutos ou procure a equipe do evento.
+      <button onclick="tentarConexao(this)">Tentar novamente</button>
+    </div>
     <div class="dados-topo">
       <div class="dados-icone">
         <svg width="20" height="20" fill="none" stroke="#005EB8" stroke-width="2" viewBox="0 0 24 24">
@@ -597,7 +684,7 @@ function renderDados() {
       <input type="text" id="inp-contato" placeholder="(85) 99999-0000 ou email@empresa.com" autocomplete="email" />
     </div>
     <div class="nav">
-      <button class="btn-next" onclick="startQuiz()">
+      <button class="btn-next" id="btn-iniciar" onclick="startQuiz()" ${online ? '' : 'disabled'}>
         Iniciar diagnóstico
         <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
       </button>
@@ -827,7 +914,7 @@ Responda SOMENTE com JSON válido:
   const sgOpt= STEPS.find(s=>s.id==='segmento')?.opts?.find(o=>o.v===answers.segmento)
   const vpOpt= STEPS.find(s=>s.id==='vende_para')?.opts?.find(o=>o.v===answers.vende_para)
 
-  const { error: dbErr } = await supabase.from('diagnosticos').insert({
+  const registro = {
     nome:        userData.nome,
     empresa:     userData.empresa,
     contato:     userData.contato,
@@ -839,8 +926,34 @@ Responda SOMENTE com JSON válido:
     faturamento: vpOpt?.t || answers.vende_para,
     setor:       sgOpt?.t || answers.segmento,
     respostas:   answers,
-  })
-  if (dbErr) console.error('Supabase:', dbErr)
+  }
+
+  const salvou = await salvarRegistro(registro)
+  if (!salvou) {
+    // Guarda no navegador para reenviar depois e não perder as respostas
+    const fila = lerFila()
+    fila.push(registro)
+    gravarFila(fila)
+  }
+
+  window.reenviarAgora = async (btn) => {
+    btn.disabled = true
+    btn.textContent = 'Enviando…'
+    if (await salvarRegistro(registro)) {
+      gravarFila(lerFila().filter(r => JSON.stringify(r) !== JSON.stringify(registro)))
+      document.getElementById('aviso-salvar').outerHTML = okHtml
+    } else {
+      btn.disabled = false
+      btn.textContent = 'Tentar enviar novamente'
+    }
+  }
+
+  const okHtml = '<div class="saved-ok"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg> Diagnóstico salvo com sucesso</div>'
+  const erroHtml = `<div class="aviso-erro" id="aviso-salvar">
+      Não conseguimos salvar o seu diagnóstico agora. Suas respostas ficaram guardadas
+      neste aparelho. <strong>Não feche esta página</strong> e tente enviar novamente.
+      <button onclick="reenviarAgora(this)">Tentar enviar novamente</button>
+    </div>`
 
   // Renderiza resultado
   const cores = {
@@ -851,7 +964,7 @@ Responda SOMENTE com JSON válido:
   const cor = cores[resultado] || cores.AMARELO
 
   document.getElementById('form-area').innerHTML = `
-    ${!dbErr ? '<div class="saved-ok"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg> Diagnóstico salvo com sucesso</div>' : ''}
+    ${salvou ? okHtml : erroHtml}
     <div class="veredito ${cor.css}">
       <div class="veredito-emoji">${cor.emoji}</div>
       <div class="veredito-nivel">${cor.label}</div>
@@ -865,6 +978,10 @@ Responda SOMENTE com JSON válido:
 
 // ── INIT ─────────────────────────────────────────────────────
 renderDados()
+checarConexao().then(ok => {
+  if (ok) reenviarPendentes()
+  else bloquearInicio()
+})
 </script>
 <div style="text-align:center;padding:1.5rem 1rem 2rem;background:#fff;border-top:1px solid #DDE3EC;margin-top:2rem;">
   <img src="https://raw.githubusercontent.com/goncalves711/reforma-tributaria/main/LOGO%20.png"
